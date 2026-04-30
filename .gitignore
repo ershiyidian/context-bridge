@@ -7,12 +7,12 @@ __pycache__/
 venv/
 build/
 dist/
+node_modules/
 *.egg-info/
-.context-bridge/backups/
+.context-bridge/txn/
 merged_*.txt
 context.md
 selected-context.md
 answer.md
 .env
 .env.*
-

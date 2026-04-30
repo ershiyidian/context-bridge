@@ -1,8 +1,7 @@
 interface:
   display_name: "Context Bridge"
-  short_description: "Pack code context and apply LLM patches safely"
-  default_prompt: "Use $context-bridge to pack a narrow repository context bundle, then dry-run any SEARCH/REPLACE patches before writing."
+  short_description: "Pack code context and apply SemPatch YAML safely"
+  default_prompt: "Use context-bridge to pack a narrow repository context bundle, then return only SemPatch YAML blocks."
 
 policy:
   allow_implicit_invocation: true
-

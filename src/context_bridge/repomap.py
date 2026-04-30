@@ -1,16 +1,16 @@
-"""Lightweight repository map generation for context selection."""
+"""Repository map generation backed by tree-sitter tags and reference PageRank."""
 
 from __future__ import annotations
 
-import ast
-import re
 from dataclasses import dataclass
 from pathlib import Path
 
 from .bundle import BundleOptions, iter_candidate_files
 from .encoding import decode_bytes, is_probably_binary
+from .graph import score_tags, symbol_node
 from .ignore import IgnoreSpec
 from .safety import DEFAULT_EXCLUDE_DIRS, DEFAULT_SECRET_GLOBS, RootPolicy
+from .symbols import Tag, extract_tags
 
 
 DEFAULT_MAP_EXTENSIONS = (
@@ -26,6 +26,7 @@ DEFAULT_MAP_EXTENSIONS = (
     ".cs",
     ".php",
     ".rb",
+    ".svelte",
 )
 
 
@@ -54,7 +55,8 @@ class Symbol:
     kind: str
     name: str
     signature: str
-    score: int = 0
+    score: float = 0.0
+    referenced_by: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -81,14 +83,16 @@ def create_repo_map(options: RepoMapOptions, policy: RootPolicy | None = None) -
         manifest_only=True,
     )
 
-    symbols: list[Symbol] = []
+    tags: list[Tag] = []
     skipped: list[str] = []
+    inspected = 0
     ignore_spec = IgnoreSpec.from_root(root, options.ignore_patterns) if options.respect_gitignore else IgnoreSpec()
     for path in iter_candidate_files(bundle_options, ignore_spec=ignore_spec):
-        if len(symbols) >= options.max_total_symbols:
-            skipped.append("symbol budget reached")
+        if inspected >= options.max_files:
+            skipped.append("file budget reached")
             break
         rel = path.relative_to(root).as_posix()
+        inspected += 1
         try:
             policy.resolve_child(root, rel, must_exist=True)
             raw = path.read_bytes()
@@ -99,129 +103,34 @@ def create_repo_map(options: RepoMapOptions, policy: RootPolicy | None = None) -
                 skipped.append(f"{rel}: binary")
                 continue
             decoded = decode_bytes(raw)
-            file_symbols = extract_symbols(rel, decoded.text, path.suffix.lower())
-            ranked = rank_symbols(file_symbols, options.query)
-            symbols.extend(ranked[: options.max_symbols_per_file])
+            tags.extend(extract_tags(rel, decoded.text))
         except Exception as exc:
             skipped.append(f"{rel}: {exc}")
 
-    final_symbols = sorted(symbols, key=lambda item: (-item.score, item.path, item.line))[
-        : options.max_total_symbols
-    ]
+    scores = score_tags(tags, options.query)
+    symbols_by_path: dict[str, list[Symbol]] = {}
+    for tag in tags:
+        if not tag.is_definition:
+            continue
+        node = symbol_node(tag)
+        symbol = Symbol(
+            path=tag.path,
+            line=tag.line,
+            kind=tag.kind,
+            name=tag.name,
+            signature=tag.signature,
+            score=scores.symbol_scores.get(node, 0.0),
+            referenced_by=scores.referenced_by.get(node, ()),
+        )
+        symbols_by_path.setdefault(tag.path, []).append(symbol)
+
+    symbols: list[Symbol] = []
+    for path, items in symbols_by_path.items():
+        ranked = sorted(items, key=lambda item: (-item.score, item.line, item.name))
+        symbols.extend(ranked[: options.max_symbols_per_file])
+    final_symbols = sorted(symbols, key=lambda item: (-item.score, item.path, item.line))[: options.max_total_symbols]
     text = render_repo_map(root, final_symbols, skipped, options)
     return RepoMapResult(root=root, symbols=tuple(final_symbols), skipped=tuple(skipped), text=text)
-
-
-def extract_symbols(path: str, text: str, suffix: str) -> list[Symbol]:
-    if suffix == ".py":
-        return extract_python_symbols(path, text)
-    return extract_regex_symbols(path, text)
-
-
-def extract_python_symbols(path: str, text: str) -> list[Symbol]:
-    try:
-        tree = ast.parse(text)
-    except SyntaxError:
-        return extract_regex_symbols(path, text)
-
-    lines = text.splitlines()
-    symbols: list[Symbol] = []
-
-    def visit_body(body: list[ast.stmt], parents: tuple[str, ...] = ()) -> None:
-        for node in body:
-            if isinstance(node, ast.ClassDef):
-                name = ".".join((*parents, node.name))
-                symbols.append(
-                    Symbol(
-                        path=path,
-                        line=node.lineno,
-                        kind="class",
-                        name=name,
-                        signature=safe_line(lines, node.lineno),
-                    )
-                )
-                visit_body(node.body, (*parents, node.name))
-            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                name = ".".join((*parents, node.name))
-                kind = "async def" if isinstance(node, ast.AsyncFunctionDef) else "def"
-                symbols.append(
-                    Symbol(
-                        path=path,
-                        line=node.lineno,
-                        kind=kind,
-                        name=name,
-                        signature=safe_line(lines, node.lineno),
-                    )
-                )
-
-    visit_body(tree.body)
-    return symbols
-
-
-REGEX_SYMBOLS = (
-    ("class", re.compile(r"^\s*(?:export\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)")),
-    ("interface", re.compile(r"^\s*(?:export\s+)?interface\s+([A-Za-z_$][\w$]*)")),
-    ("type", re.compile(r"^\s*(?:export\s+)?type\s+([A-Za-z_$][\w$]*)\s*=")),
-    (
-        "function",
-        re.compile(r"^\s*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\("),
-    ),
-    (
-        "function",
-        re.compile(r"^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?\("),
-    ),
-    ("function", re.compile(r"^\s*func\s+(?:\([^)]+\)\s*)?([A-Za-z_]\w*)\s*\(")),
-    ("struct", re.compile(r"^\s*(?:pub\s+)?struct\s+([A-Za-z_]\w*)")),
-    ("enum", re.compile(r"^\s*(?:pub\s+)?enum\s+([A-Za-z_]\w*)")),
-    ("function", re.compile(r"^\s*(?:pub\s+)?fn\s+([A-Za-z_]\w*)\s*\(")),
-)
-
-
-def extract_regex_symbols(path: str, text: str) -> list[Symbol]:
-    symbols: list[Symbol] = []
-    for line_number, line in enumerate(text.splitlines(), start=1):
-        if len(symbols) >= 200:
-            break
-        for kind, pattern in REGEX_SYMBOLS:
-            match = pattern.match(line)
-            if match:
-                symbols.append(
-                    Symbol(
-                        path=path,
-                        line=line_number,
-                        kind=kind,
-                        name=match.group(1),
-                        signature=line.strip()[:180],
-                    )
-                )
-                break
-    return symbols
-
-
-def rank_symbols(symbols: list[Symbol], query: str) -> list[Symbol]:
-    terms = [term.lower() for term in re.findall(r"[A-Za-z0-9_.$/-]+", query)]
-    ranked: list[Symbol] = []
-    for symbol in symbols:
-        haystack = f"{symbol.path} {symbol.name} {symbol.signature}".lower()
-        score = 0
-        if symbol.kind in {"class", "interface", "struct", "enum"}:
-            score += 3
-        if symbol.name.startswith("_"):
-            score -= 1
-        if "export " in symbol.signature or "pub " in symbol.signature:
-            score += 2
-        score += sum(5 for term in terms if term and term in haystack)
-        ranked.append(
-            Symbol(
-                path=symbol.path,
-                line=symbol.line,
-                kind=symbol.kind,
-                name=symbol.name,
-                signature=symbol.signature,
-                score=score,
-            )
-        )
-    return sorted(ranked, key=lambda item: (-item.score, item.path, item.line))
 
 
 def render_repo_map(
@@ -233,9 +142,7 @@ def render_repo_map(
     if options.output_format == "jsonl":
         import json
 
-        rows = [
-            json.dumps({"type": "repo_map", "root": str(root), "symbols": len(symbols)}, ensure_ascii=False)
-        ]
+        rows = [json.dumps({"type": "repo_map", "root": str(root), "symbols": len(symbols)}, ensure_ascii=False)]
         rows.extend(json.dumps({"type": "symbol", **symbol.__dict__}, ensure_ascii=False) for symbol in symbols)
         rows.extend(json.dumps({"type": "skipped", "message": item}, ensure_ascii=False) for item in skipped)
         return "\n".join(rows) + "\n"
@@ -249,20 +156,19 @@ def render_repo_map(
         "",
         f"- Root: `{root}`",
         f"- Symbols: `{len(symbols)}`",
+        "- Engine: `tree-sitter + reference PageRank`",
         "",
     ]
     for path, items in grouped.items():
         lines.append(f"## `{path}`")
         for item in items:
-            lines.append(f"- L{item.line} `{item.kind}` `{item.name}`: `{item.signature}`")
+            refs = ", ".join(item.referenced_by) if item.referenced_by else "-"
+            lines.append(
+                f"- L{item.line} `{item.kind}` `{item.name}` "
+                f"pagerank={item.score:.6f} referenced_by=`{refs}`: `{item.signature}`"
+            )
         lines.append("")
     if skipped:
         lines.extend(["## Skipped", ""])
         lines.extend(f"- {item}" for item in skipped[:100])
     return "\n".join(lines).rstrip() + "\n"
-
-
-def safe_line(lines: list[str], lineno: int) -> str:
-    if 1 <= lineno <= len(lines):
-        return lines[lineno - 1].strip()[:180]
-    return ""

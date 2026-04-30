@@ -6,7 +6,13 @@
       "env": {
         "CONTEXT_BRIDGE_ROOTS": "/absolute/path/to/repo"
       }
+    },
+    "context-bridge-extension-pairing": {
+      "command": "context-bridge",
+      "args": ["ext", "serve", "--port", "8765"],
+      "env": {
+        "CONTEXT_BRIDGE_ROOTS": "/absolute/path/to/repo"
+      }
     }
   }
 }
-

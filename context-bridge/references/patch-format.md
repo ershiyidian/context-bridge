@@ -1,61 +1,93 @@
-# Patch Format Details
+# SemPatch Format
 
-## Canonical Format
+Context Bridge 0.2 accepts SemPatch YAML blocks. Legacy text patches are not accepted by
+`apply`; use `migrate-old-patches` once when upgrading old responses.
 
-```text
---- 文件路径：relative/path.ext ---
-<<<<<<< SEARCH
-exact old text
-=======
-replacement text
->>>>>>> REPLACE
+## Replace
+
+```yaml
+--- sempatch ---
+file: src/auth.py
+language: python
+op: replace
+selector:
+  rule:
+    pattern: |
+      def login($$$ARGS):
+        $$$BODY
+replacement: |
+  def login($$$ARGS):
+      token = refresh_token()
+      return token
+--- end sempatch ---
 ```
 
-Rules:
+## Insert Or Delete
 
-- Paths are relative to `--root`.
-- Absolute paths are accepted only if they remain inside the allowed root.
-- Existing-file edits require non-empty `SEARCH`.
-- New files require empty `SEARCH`.
-- Each `SEARCH` must match exactly once by default.
-- Matching tries exact text, then trimmed outer newlines, then trailing-whitespace-tolerant line matching.
+`op` may be `replace`, `insert_before`, `insert_after`, `delete`, or `create_file`.
 
-## Failure Fixes
+```yaml
+--- sempatch ---
+file: src/auth.py
+language: python
+op: delete
+selector:
+  rule:
+    pattern: |
+      def obsolete():
+        $$$BODY
+--- end sempatch ---
+```
 
-If matching fails:
+## Create File
 
-- Regenerate the bundle from the current files.
-- Include more unchanged context around the edit.
-- Check whether a formatter changed whitespace.
-- Avoid copying line-number prefixes into patches.
+```yaml
+--- sempatch ---
+file: src/new_file.py
+language: python
+op: create_file
+content: |
+  def created():
+      return True
+--- end sempatch ---
+```
 
-If matching is ambiguous:
+## Selector Rules
 
-- Expand `SEARCH` upward and downward until it is unique.
-- Do not set `--allow-non-unique` unless the file is disposable or the repeated block is intentionally identical.
+`selector.rule` is passed to ast-grep. Common forms:
+
+```yaml
+selector:
+  rule:
+    kind: function_definition
+```
+
+```yaml
+selector:
+  rule:
+    pattern: |
+      async function login($$$ARGS) {
+        $$$BODY
+      }
+```
+
+Selectors must match exactly one node. Use `selector.anchor` to narrow a rule:
+
+```yaml
+selector:
+  rule:
+    kind: function_definition
+  anchor:
+    inside:
+      kind: class_definition
+    regex: "login"
+```
 
 ## Safety Model
 
-The tool rejects path traversal and root escapes. Writes are atomic. Existing files are backed up under `.context-bridge/backups` by default. Patch application is all-or-nothing per file: if any patch for a file fails, that file is not written.
-
-## Additional Accepted Inputs
-
-Unified diff hunks are accepted when they include enough unchanged context to map to a unique SEARCH block:
-
-```diff
---- a/src/example.py
-+++ b/src/example.py
-@@
--old code
-+new code
-```
-
-Fenced file blocks are accepted for new files only:
-
-````text
-```python file=src/new_file.py
-print("hello")
-```
-````
-
-For existing files, prefer canonical SEARCH/REPLACE blocks because they force the model to show the exact old text being replaced.
+- Paths are resolved under the configured root.
+- New files require explicit `op: create_file`.
+- All file edits are prepared in a ShadowVFS.
+- Write mode uses a transaction log under `.context-bridge/txn/<id>/`.
+- Commit is skipped if any file fails matching or verification.
+- Configured verify hooks run before commit unless `--no-verify` is set.

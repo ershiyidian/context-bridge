@@ -69,3 +69,8 @@ def detect_newline(text: str) -> str:
 def normalize_newlines(text: str, newline: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n").replace("\n", newline)
 
+
+def apply_replacement(original: str, start: int, end: int, replacement: str) -> str:
+    """Replace one original slice without normalizing untouched file content."""
+
+    return original[:start] + replacement + original[end:]

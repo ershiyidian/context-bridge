@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "context-bridge"
-version = "0.1.0"
-description = "Local-first staged context selection and safe LLM patch application for CLI, MCP, and agent skills."
+version = "0.2.0"
+description = "Local semantic context packing, transaction-safe SemPatch application, and browser companion bridge."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "Context Bridge Contributors" }]
-keywords = ["llm", "mcp", "context", "code", "patch", "agent"]
+keywords = ["llm", "mcp", "context", "code", "patch", "agent", "tree-sitter"]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Environment :: Console",
@@ -23,15 +23,21 @@ classifiers = [
   "Topic :: Software Development",
   "Topic :: Text Processing",
 ]
-dependencies = []
+dependencies = [
+  "ast-grep-py>=0.33,<1.0",
+  "tree-sitter-language-pack>=0.7,<1.0",
+  "networkx>=3.2,<4.0",
+  "pydantic>=2.6,<3.0",
+  "pyyaml>=6.0,<7.0",
+]
 
 [project.optional-dependencies]
 mcp = ["mcp>=1.0"]
-model = ["openai>=1.0"]
+visual = ["playwright>=1.49"]
 tokens = ["tiktoken>=0.7"]
 encoding = ["chardet>=5.0"]
-all = ["mcp>=1.0", "openai>=1.0", "tiktoken>=0.7", "chardet>=5.0"]
-dev = ["mcp>=1.0", "openai>=1.0", "tiktoken>=0.7", "chardet>=5.0"]
+all = ["context-bridge[mcp,visual,tokens,encoding]"]
+dev = ["mcp>=1.0", "playwright>=1.49", "tiktoken>=0.7", "chardet>=5.0"]
 
 [project.urls]
 Homepage = "https://github.com/your-org/context-bridge"
@@ -40,6 +46,7 @@ Issues = "https://github.com/your-org/context-bridge/issues"
 [project.scripts]
 context-bridge = "context_bridge.cli:main"
 context-bridge-mcp = "context_bridge.mcp_server:run"
+context-bridge-native-host = "context_bridge.ext_bridge:native_main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

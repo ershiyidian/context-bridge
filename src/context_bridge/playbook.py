@@ -108,11 +108,11 @@ def render_playbook(root: Path, options: PlaybookOptions, candidates: list[str])
     root_arg = quote(str(root))
     task = options.task.strip() or "<describe the task>"
     bundle_command = (
-        f"python context-bridge/scripts/context_bridge_cli.py bundle {root_arg} "
+        f"context-bridge bundle {root_arg} "
         f"--include {quote(include_arg)} --max-total-bytes {options.max_total_bytes} -o context.md"
     )
     map_command = (
-        f"python context-bridge/scripts/context_bridge_cli.py map {root_arg} "
+        f"context-bridge map {root_arg} "
         f"--query {quote(task)} -o repo-map.md"
     )
 
@@ -147,7 +147,7 @@ def render_playbook(root: Path, options: PlaybookOptions, candidates: list[str])
             bundle_command,
             "```",
             "",
-            "## Stage 3: Ask The Model",
+            "## Stage 3: Prompt The Model",
             "",
             "Use this prompt with the generated context:",
             "",
@@ -155,10 +155,24 @@ def render_playbook(root: Path, options: PlaybookOptions, candidates: list[str])
             f"Task: {task}",
             "",
             "Use the provided repository context only. If required files are missing, list the exact paths or globs to fetch next.",
-            "When proposing code changes, return only SEARCH/REPLACE blocks.",
-            "Every SEARCH block must be unique and include enough unchanged surrounding code.",
-            "Do not base edits on line numbers.",
-            "For new files, leave SEARCH empty.",
+            "When proposing code changes, return only SemPatch YAML blocks.",
+            "Every selector.rule must match exactly one AST node. Add selector.anchor when needed.",
+            "Do not base edits on line numbers or raw string replacement.",
+            "For new files, use op: create_file with content.",
+            "",
+            "--- sempatch ---",
+            "file: src/example.py",
+            "language: python",
+            "op: replace",
+            "selector:",
+            "  rule:",
+            "    pattern: |",
+            "      def target():",
+            "        $$$BODY",
+            "replacement: |",
+            "  def target():",
+            "      return 'updated'",
+            "--- end sempatch ---",
             "```",
             "",
             "## Stage 4: Apply",
@@ -166,8 +180,8 @@ def render_playbook(root: Path, options: PlaybookOptions, candidates: list[str])
             "Dry-run first, then write:",
             "",
             "```bash",
-            f"python context-bridge/scripts/context_bridge_cli.py apply answer.md --root {root_arg}",
-            f"python context-bridge/scripts/context_bridge_cli.py apply answer.md --root {root_arg} --write",
+            f"context-bridge apply answer.md --root {root_arg}",
+            f"context-bridge apply answer.md --root {root_arg} --write",
             "```",
         ]
     )
@@ -178,4 +192,3 @@ def quote(value: str) -> str:
     if "\\" in value:
         return '"' + value.replace('"', '\\"') + '"'
     return shlex.quote(value)
-
