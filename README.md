@@ -1,5 +1,7 @@
 # Context Bridge
 
+
+> **Why this exists.** As frontier LLMs keep extending their context windows and one-shot reasoning ability, the marginal value of wrapping every task in a multi-step *agent harness* is shrinking — for small-to-medium repositories, an agent loop often burns more tokens than it saves and dilutes the model's own global judgment. Context Bridge takes the opposite bet: give a strong long-context model the **right** slice of your repo, let it think once, and apply the result safely. It is a deliberately thin **context harness** — not an agent — designed to make web-based, subscription-tier chat UIs (ChatGPT, Claude, Gemini) viable for real codebase work. You keep the human-in-the-loop debugging ergonomics of a browser tab, while the tool handles the boring parts: bounded packing, secret scanning, task-aware selection, and guarded SEARCH/REPLACE patching. Think of it as the missing I/O layer between your filesystem and the chat box you already pay for.
 Context Bridge is a local-first bridge between code repositories, web LLMs, MCP clients, and agent skills.
 
 It helps you:
@@ -205,3 +207,4 @@ Context Bridge is designed to reduce accidental file damage, not to sandbox untr
 - Set `CONTEXT_BRIDGE_ROOTS` for MCP use.
 - Run `scan` or `bundle --fail-on-secrets` before sharing broad context.
 - Do not pass API keys directly in prompts or checked-in files.
+
