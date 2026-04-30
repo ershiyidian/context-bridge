@@ -3,6 +3,8 @@ from __future__ import annotations
 import tempfile
 import unittest
 import json
+import os
+from unittest import mock
 from pathlib import Path
 
 from context_bridge.bundle import BundleOptions, create_bundle
@@ -293,6 +295,54 @@ content: |
             self.assertEqual(NATIVE_HOST_NAME, data["name"])
             self.assertEqual(str(host), data["path"])
             self.assertEqual(["chrome-extension://abc123/"], data["allowed_origins"])
+
+    def test_transaction_commit_failure_rolls_back_written_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "a.py").write_text("def a():\n    return 1\n", encoding="utf-8")
+            (root / "b.py").write_text("def b():\n    return 2\n", encoding="utf-8")
+            patch = """--- sempatch ---
+file: a.py
+language: python
+op: replace
+selector:
+  rule:
+    pattern: |
+      def a():
+        $$$BODY
+replacement: |
+  def a():
+      return 10
+--- end sempatch ---
+--- sempatch ---
+file: b.py
+language: python
+op: replace
+selector:
+  rule:
+    pattern: |
+      def b():
+        $$$BODY
+replacement: |
+  def b():
+      return 20
+--- end sempatch ---
+"""
+            real_replace = os.replace
+
+            def flaky_replace(src: str | Path, dst: str | Path) -> None:
+                if str(dst).endswith("b.py"):
+                    raise OSError("simulated disk failure")
+                real_replace(src, dst)
+
+            with mock.patch("context_bridge.txn.os.replace", side_effect=flaky_replace):
+                result = apply_patch_text(patch, PatchOptions(root=root, dry_run=False, verify=False), policy=RootPolicy.single(root))
+
+            self.assertFalse(result.ok)
+            self.assertEqual("transaction-failed", result.outcomes[0].status)
+            self.assertIn("rolled back", result.outcomes[0].message)
+            self.assertEqual("def a():\n    return 1\n", (root / "a.py").read_text(encoding="utf-8"))
+            self.assertEqual("def b():\n    return 2\n", (root / "b.py").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

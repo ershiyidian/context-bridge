@@ -66,18 +66,23 @@ class Transaction:
             return
         self._check_optimistic_locks()
         write_intent(self.txn_dir, "COMMITTING")
-        for rel_path, text in self.vfs.writes.items():
-            target = self.policy.resolve_child(self.root, rel_path, for_write=True)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
-            tmp_path = Path(tmp_name)
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
-                    handle.write(text)
-                os.replace(tmp_path, target)
-            except Exception:
-                tmp_path.unlink(missing_ok=True)
-                raise
+        try:
+            for rel_path, text in self.vfs.writes.items():
+                target = self.policy.resolve_child(self.root, rel_path, for_write=True)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
+                tmp_path = Path(tmp_name)
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+                        handle.write(text)
+                    os.replace(tmp_path, target)
+                except Exception:
+                    tmp_path.unlink(missing_ok=True)
+                    raise
+        except Exception as exc:
+            restore_originals(self.root, self.txn_dir)
+            write_intent(self.txn_dir, "ROLLED_BACK")
+            raise TransactionError(f"commit failed and was rolled back: {exc}") from exc
         write_intent(self.txn_dir, "COMMITTED")
 
     def rollback(self) -> None:
@@ -181,8 +186,14 @@ def restore_originals(root: Path, txn_dir: Path) -> None:
                 target = (root / member.name).resolve(strict=False)
                 if not str(target).startswith(str(root.resolve())):
                     raise TransactionError(f"archive path escapes root: {member.name}")
+                if not member.isfile():
+                    raise TransactionError(f"archive member is not a regular file: {member.name}")
+                source = tar.extractfile(member)
+                if source is None:
+                    raise TransactionError(f"archive member cannot be read: {member.name}")
                 target.parent.mkdir(parents=True, exist_ok=True)
-                tar.extract(member, path=root)
+                with source, target.open("wb") as handle:
+                    handle.write(source.read())
                 restored.add(member.name.replace("\\", "/"))
     for item in files:
         rel_path = str(item.get("path", "")).replace("\\", "/")
