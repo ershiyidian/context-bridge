@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "context-bridge": {
+      "command": "context-bridge",
+      "args": ["mcp"],
+      "env": {
+        "CONTEXT_BRIDGE_ROOTS": "/absolute/path/to/repo"
+      }
+    }
+  }
+}
+

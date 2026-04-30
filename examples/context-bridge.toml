@@ -1,0 +1,12 @@
+[profiles.default]
+include = ["src/**/*.py", "tests/**/*.py", "pyproject.toml", "README.md"]
+exclude = ["**/fixtures/**"]
+extensions = ["py", "md", "toml"]
+max_total_bytes = 1000000
+respect_gitignore = true
+
+[profiles.frontend]
+include = ["src/**/*.ts", "src/**/*.tsx", "src/**/*.vue", "package.json", "vite.config.ts"]
+extensions = ["ts", "tsx", "vue", "json"]
+max_total_bytes = 1200000
+

@@ -1,0 +1,49 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "context-bridge"
+version = "0.1.0"
+description = "Local-first staged context selection and safe LLM patch application for CLI, MCP, and agent skills."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Context Bridge Contributors" }]
+keywords = ["llm", "mcp", "context", "code", "patch", "agent"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Software Development",
+  "Topic :: Text Processing",
+]
+dependencies = []
+
+[project.optional-dependencies]
+mcp = ["mcp>=1.0"]
+model = ["openai>=1.0"]
+tokens = ["tiktoken>=0.7"]
+encoding = ["chardet>=5.0"]
+all = ["mcp>=1.0", "openai>=1.0", "tiktoken>=0.7", "chardet>=5.0"]
+dev = ["mcp>=1.0", "openai>=1.0", "tiktoken>=0.7", "chardet>=5.0"]
+
+[project.urls]
+Homepage = "https://github.com/your-org/context-bridge"
+Issues = "https://github.com/your-org/context-bridge/issues"
+
+[project.scripts]
+context-bridge = "context_bridge.cli:main"
+context-bridge-mcp = "context_bridge.mcp_server:run"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

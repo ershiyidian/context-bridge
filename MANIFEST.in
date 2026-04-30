@@ -1,0 +1,5 @@
+include README.md LICENSE CHANGELOG.md CONTRIBUTING.md SECURITY.md
+include .contextbridgeignore
+recursive-include context-bridge *.md *.yaml *.py
+recursive-include examples *.toml *.json
+recursive-include .github *.yml

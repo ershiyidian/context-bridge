@@ -1,0 +1,14 @@
+.git/
+__pycache__/
+*.pyc
+build/
+dist/
+*.egg-info/
+.venv/
+venv/
+.env
+.env.*
+context.md
+selected-context.md
+answer.md
+
