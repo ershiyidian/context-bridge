@@ -1,4 +1,4 @@
-"""Task-aware context selection without a persistent index."""
+"""Task-aware context selection using repository reference PageRank."""
 
 from __future__ import annotations
 
@@ -9,9 +9,10 @@ from pathlib import Path
 
 from .bundle import BundleOptions, create_bundle, iter_candidate_files
 from .encoding import decode_bytes, is_probably_binary
+from .graph import score_tags
 from .ignore import IgnoreSpec
-from .repomap import RepoMapOptions, create_repo_map
 from .safety import RootPolicy
+from .symbols import extract_tags, split_symbol_terms
 from .tokens import count_tokens
 
 
@@ -33,7 +34,7 @@ class SelectOptions:
 @dataclass(frozen=True)
 class SelectedFile:
     path: str
-    score: int
+    score: float
     reason: str
     tokens: int
 
@@ -48,19 +49,7 @@ class SelectResult:
 def select_context(options: SelectOptions, policy: RootPolicy | None = None) -> SelectResult:
     policy = policy or RootPolicy.single(options.root)
     root = policy.resolve_root(options.root)
-    terms = query_terms(options.task)
-    symbol_map = create_repo_map(
-        RepoMapOptions(root=root, query=options.task, max_total_symbols=400),
-        policy=policy,
-    )
-    symbol_scores: dict[str, int] = {}
-    symbol_names: dict[str, list[str]] = {}
-    for symbol in symbol_map.symbols:
-        symbol_scores[symbol.path] = max(symbol_scores.get(symbol.path, 0), symbol.score + 8)
-        symbol_names.setdefault(symbol.path, []).append(symbol.name)
-
     ignore_spec = IgnoreSpec.from_root(root)
-    candidates: list[SelectedFile] = []
     bundle_options = BundleOptions(
         root=root,
         include_globs=options.include_globs,
@@ -70,6 +59,10 @@ def select_context(options: SelectOptions, policy: RootPolicy | None = None) -> 
         max_files=1000,
         manifest_only=True,
     )
+
+    file_text: dict[str, str] = {}
+    file_tokens: dict[str, int] = {}
+    all_tags = []
     for path in iter_candidate_files(bundle_options, ignore_spec=ignore_spec):
         rel = path.relative_to(root).as_posix()
         try:
@@ -79,14 +72,39 @@ def select_context(options: SelectOptions, policy: RootPolicy | None = None) -> 
         if len(raw) > options.max_file_bytes or is_probably_binary(raw):
             continue
         decoded = decode_bytes(raw)
-        score, reasons = score_file(rel, decoded.text, terms, symbol_scores, symbol_names)
+        file_text[rel] = decoded.text
+        file_tokens[rel] = count_tokens(decoded.text, options.token_model)
+        all_tags.extend(extract_tags(rel, decoded.text))
+
+    scores = score_tags(all_tags, options.task)
+    terms = split_symbol_terms(options.task)
+    candidates: list[SelectedFile] = []
+    for rel, text in file_text.items():
+        path_hits = len(terms.intersection(split_symbol_terms(rel)))
+        symbol_hits = [
+            tag.name for tag in all_tags if tag.path == rel and tag.is_definition and terms.intersection(split_symbol_terms(tag.name))
+        ]
+        graph_score = scores.file_scores.get(rel, 0.0)
+        score = 0.7 * graph_score + 0.2 * path_hits + 0.1 * len(symbol_hits)
+        reasons: list[str] = []
+        if graph_score:
+            reasons.append(f"pagerank={graph_score:.6f}")
+        if path_hits:
+            reasons.append(f"path_hits={path_hits}")
+        if symbol_hits:
+            reasons.append("symbol_hits=" + ", ".join(symbol_hits[:4]))
         if options.include_tests and is_test_path(rel):
-            score += 3
+            score += 0.05
             reasons.append("test file")
+        if rel.lower() in {"readme.md", "agents.md", "pyproject.toml", "package.json"}:
+            score += 0.02
+            reasons.append("project context")
+        if score <= 0 and terms and any(term in text.lower() for term in terms if len(term) >= 3):
+            score += 0.01
+            reasons.append("lexical fallback")
         if score <= 0:
             continue
-        token_count = count_tokens(decoded.text, options.token_model)
-        candidates.append(SelectedFile(rel, score, ", ".join(reasons), token_count))
+        candidates.append(SelectedFile(rel, score, ", ".join(reasons), file_tokens[rel]))
 
     selected = choose_budget(candidates, options.max_files, options.max_tokens)
     bundle = create_bundle(
@@ -102,35 +120,6 @@ def select_context(options: SelectOptions, policy: RootPolicy | None = None) -> 
     )
     text = render_select(root, options, selected, reorder_bundle(bundle.text, [item.path for item in selected]))
     return SelectResult(root=root, selected=tuple(selected), text=text)
-
-
-def score_file(
-    rel: str,
-    content: str,
-    terms: tuple[str, ...],
-    symbol_scores: dict[str, int],
-    symbol_names: dict[str, list[str]],
-) -> tuple[int, list[str]]:
-    lower_path = rel.lower()
-    lower_content = content.lower()
-    score = 0
-    reasons: list[str] = []
-    path_hits = sum(1 for term in terms if term in lower_path)
-    if path_hits:
-        score += path_hits * 8
-        reasons.append(f"path hits={path_hits}")
-    content_hits = sum(lower_content.count(term) for term in terms if len(term) >= 3)
-    if content_hits:
-        score += min(content_hits, 20)
-        reasons.append(f"content hits={content_hits}")
-    if rel in symbol_scores:
-        score += symbol_scores[rel]
-        names = ", ".join(symbol_names.get(rel, [])[:4])
-        reasons.append(f"symbol match: {names}")
-    if rel.lower() in {"readme.md", "agents.md", "pyproject.toml", "package.json"}:
-        score += 2
-        reasons.append("project context")
-    return score, reasons
 
 
 def choose_budget(candidates: list[SelectedFile], max_files: int, max_tokens: int) -> list[SelectedFile]:
@@ -165,6 +154,7 @@ def render_select(root: Path, options: SelectOptions, selected: list[SelectedFil
         f"- Task: `{options.task}`",
         f"- Selected files: `{len(selected)}`",
         f"- Token budget: `{options.max_tokens}`",
+        "- Selector: `tree-sitter reference graph + personalized PageRank`",
         "",
         "## Selection Rationale",
         "",
@@ -172,14 +162,12 @@ def render_select(root: Path, options: SelectOptions, selected: list[SelectedFil
         "| --- | ---: | ---: | --- |",
     ]
     for item in selected:
-        lines.append(f"| `{item.path}` | {item.score} | {item.tokens} | {item.reason} |")
+        lines.append(f"| `{item.path}` | {item.score:.6f} | {item.tokens} | {item.reason} |")
     lines.extend(["", "## Bundle", "", bundle_text.rstrip(), ""])
     return "\n".join(lines)
 
 
 def reorder_bundle(bundle_text: str, ordered_paths: list[str]) -> str:
-    """Keep manifest as-is but reorder markdown file sections to match selection rationale."""
-
     marker = "\n## Files\n"
     if marker not in bundle_text:
         return bundle_text
@@ -202,29 +190,6 @@ def reorder_bundle(bundle_text: str, ordered_paths: list[str]) -> str:
     ordered = [sections[path] for path in ordered_paths if path in sections]
     ordered.extend(section for path, section in sections.items() if path not in ordered_set)
     return head + marker + "".join(ordered)
-
-
-def query_terms(task: str) -> tuple[str, ...]:
-    stop = {
-        "the",
-        "and",
-        "for",
-        "with",
-        "from",
-        "this",
-        "that",
-        "fix",
-        "bug",
-        "issue",
-        "add",
-        "update",
-        "change",
-    }
-    terms = []
-    for term in re.findall(r"[A-Za-z0-9_.$/-]+", task.lower()):
-        if len(term) >= 3 and term not in stop:
-            terms.append(term)
-    return tuple(dict.fromkeys(terms))
 
 
 def is_test_path(path: str) -> bool:

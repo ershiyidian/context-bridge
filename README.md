@@ -1,210 +1,141 @@
 # Context Bridge
 
+Context Bridge is a local-first pipeline between a repository and external LLMs or MCP clients.
+It is intentionally narrow: it packs bounded repository context, ranks files and symbols with a
+tree-sitter/PageRank graph, applies structured SemPatch YAML through AST matching, and writes
+changes through a transaction layer with verification hooks.
 
-> **Why this exists.** As frontier LLMs keep extending their context windows and one-shot reasoning ability, the marginal value of wrapping every task in a multi-step *agent harness* is shrinking — for small-to-medium repositories, an agent loop often burns more tokens than it saves and dilutes the model's own global judgment. Context Bridge takes the opposite bet: give a strong long-context model the **right** slice of your repo, let it think once, and apply the result safely. It is a deliberately thin **context harness** — not an agent — designed to make web-based, subscription-tier chat UIs (ChatGPT, Claude, Gemini) viable for real codebase work. You keep the human-in-the-loop debugging ergonomics of a browser tab, while the tool handles the boring parts: bounded packing, secret scanning, task-aware selection, and guarded SEARCH/REPLACE patching. Think of it as the missing I/O layer between your filesystem and the chat box you already pay for.
-Context Bridge is a local-first bridge between code repositories, web LLMs, MCP clients, and agent skills.
+It is not a full coding agent. It does not plan large refactors end to end. It focuses on the
+I/O boundary: what leaves the repo, and what comes back in.
 
-It helps you:
+## What It Does
 
-- select task-relevant context without a hosted index,
-- pack bounded repository context with token estimates and secret scanning,
-- ask OpenAI-compatible chat APIs when you choose to,
-- apply LLM output through guarded SEARCH/REPLACE transactions,
-- expose the same workflow through CLI, MCP, and a Codex/agent skill.
-
-It is not trying to replace Repomix, Serena, Context7, Cursor, or Aider. Its narrow goal is the missing round trip:
-
-```text
-task -> select/map/playbook -> bundle -> model -> dry-run patch -> guarded write
-```
+- pack repository context with manifests, byte limits, secret scanning, and optional visual snapshots,
+- build repository maps from tree-sitter tags and reference scores,
+- select task-relevant files within a token budget,
+- apply SemPatch YAML with transactional prepare/commit semantics,
+- expose the same primitives through CLI, MCP, and an agent skill,
+- pair with a browser companion so web LLMs can operate on local code without copy/paste loops.
 
 ## Install
 
-From this repository:
-
 ```bash
 python -m pip install -e .
-```
-
-Install optional integrations:
-
-```bash
-python -m pip install -e ".[all]"
-```
-
-Then run:
-
-```bash
-context-bridge --help
-```
-
-Without installing, use:
-
-```bash
-python context-bridge/scripts/context_bridge_cli.py --help
+python -m pip install -e ".[mcp,visual]"
 ```
 
 ## Quick Start
 
-Select task-relevant context:
+Generate a repository map:
 
 ```bash
-context-bridge select . --task "fix auth token refresh" -o selected-context.md
+context-bridge map . --query "fix login token refresh" -o repo-map.md
 ```
 
-Send the context to a web model, then dry-run its answer:
+Select a bounded bundle:
+
+```bash
+context-bridge select . --task "fix login token refresh" -o selected-context.md
+```
+
+Create a staged plan:
+
+```bash
+context-bridge playbook . --task "fix login token refresh" -o playbook.md
+```
+
+Apply a SemPatch response:
 
 ```bash
 context-bridge apply answer.md --root .
-```
-
-Write only after reviewing the diff:
-
-```bash
 context-bridge apply answer.md --root . --write
 ```
 
-## Common Commands
-
-Create a manifest:
+Migrate a legacy patch file once:
 
 ```bash
-context-bridge bundle . --manifest-only
+context-bridge migrate-old-patches legacy-answer.md -o answer.sempatch.md
 ```
 
-Create a repository symbol map:
+## SemPatch
 
-```bash
-context-bridge map . --query "login middleware"
+SemPatch is the required patch format. Each block is explicit YAML:
+
+```yaml
+--- sempatch ---
+file: src/example.py
+language: python
+op: replace
+selector:
+  rule:
+    pattern: |
+      def hello():
+        $$$BODY
+replacement: |
+  def hello():
+      return "updated"
+--- end sempatch ---
 ```
 
-Create a staged playbook:
+Use `op: create_file` with `content:` for new files. The tool validates the structure, matches
+exactly one AST node, and runs inside a transaction when writing.
+
+## MCP
 
 ```bash
-context-bridge playbook . --task "fix login middleware" -o playbook.md
-```
-
-Scan before sharing context:
-
-```bash
-context-bridge scan . --include "src/**/*.py,tests/**/*.py"
-```
-
-Run the MCP server:
-
-```bash
-python -m pip install -e ".[mcp]"
 context-bridge mcp
 ```
 
-Call an OpenAI-compatible API:
+The MCP server exposes `pack_context`, `repo_map`, `context_playbook`, `select_context_for_task`,
+`scan_text_for_secrets`, `inspect_sempatches`, `apply_patches`, and `sempatch_schema`.
+
+## Browser Companion
+
+The browser companion follows the same shape as existing Chrome/MCP bridge projects:
+prefer Chrome Native Messaging for the local host boundary, then fall back to the
+loopback HTTP bridge when native host registration is not available.
 
 ```bash
-python -m pip install -e ".[model,tokens]"
-export CONTEXT_BRIDGE_BASE_URL="https://example.test/v1"
-export CONTEXT_BRIDGE_API_KEY="..."
-export CONTEXT_BRIDGE_MODEL="gpt-5.5"
-context-bridge ask selected-context.md -o answer.md
+context-bridge ext native-manifest --extension-id <installed-extension-id> --output native-host.json
+context-bridge ext serve
 ```
 
-Do not commit API keys. Prefer environment variables.
+The `extension/` directory is a Chrome MV3 companion. It calls the native host
+`com.context_bridge.native_host` first and uses `context-bridge ext serve` only as a fallback.
 
-## Patch Format
+## Verification
 
-Canonical format:
-
-```text
---- 文件路径：src/example.py ---
-<<<<<<< SEARCH
-old code
-=======
-new code
->>>>>>> REPLACE
-```
-
-Rules:
-
-- existing-file edits require non-empty `SEARCH`,
-- new files use empty `SEARCH`,
-- matches must be unique by default,
-- apply is dry-run by default,
-- writes are path-guarded, backed up, and atomic.
-
-Simple unified diffs and fenced file blocks for new files are also accepted. See `context-bridge/references/patch-format.md`.
-
-## Profiles
-
-Create `.context-bridge.toml`:
+Configure verify hooks in `.context-bridge.toml`:
 
 ```toml
-[profiles.default]
-include = ["src/**/*.py", "tests/**/*.py", "pyproject.toml"]
-exclude = ["**/fixtures/**"]
-extensions = ["py", "md", "toml"]
-max_total_bytes = 1000000
-respect_gitignore = true
+[verify]
+typescript = ["pnpm", "exec", "tsc", "--noEmit"]
+python = ["python", "-m", "ruff", "check", "--quiet"]
+rust = ["cargo", "check", "--quiet"]
 ```
 
-Use it:
+`apply --write` runs verification by default. Use `--no-verify` only when you knowingly want
+to skip the hooks.
 
-```bash
-context-bridge bundle . --profile default -o context.md
+## Visual Snapshots
+
+`bundle --visual` does not ship a custom component renderer. It reuses an existing
+Storybook, Ladle, or Histoire setup in the target project and captures it with Playwright:
+
+```toml
+[visual]
+explorer = "storybook"
+command = ["npm", "run", "storybook", "--", "--ci", "--port", "6006"]
+url = "http://127.0.0.1:6006"
+timeout_seconds = 45
 ```
 
-## MCP Configuration
-
-Example stdio config:
-
-```json
-{
-  "mcpServers": {
-    "context-bridge": {
-      "command": "context-bridge",
-      "args": ["mcp"],
-      "env": {
-        "CONTEXT_BRIDGE_ROOTS": "/path/to/repo"
-      }
-    }
-  }
-}
-```
-
-On Windows, separate multiple roots in `CONTEXT_BRIDGE_ROOTS` with semicolons.
-
-## Skill
-
-The `context-bridge/` directory is also an agent skill:
-
-```text
-context-bridge/
-  SKILL.md
-  scripts/
-  references/
-  agents/openai.yaml
-```
-
-The skill wrappers import the package from `src/` when run from this repository.
+If no story exists for a component, Context Bridge reports that clearly instead of emitting a fake
+snapshot.
 
 ## Development
 
 ```bash
-python -m pip install -e .
 python -m unittest discover -s tests -v
-python -m compileall -q src context-bridge/scripts tests
+python -m compileall -q src tests
 ```
-
-Validate the skill when Codex skill tooling is available:
-
-```bash
-PYTHONUTF8=1 python /path/to/skill-creator/scripts/quick_validate.py context-bridge
-```
-
-## Security
-
-Context Bridge is designed to reduce accidental file damage, not to sandbox untrusted code.
-
-- Review diffs before `--write`.
-- Set `CONTEXT_BRIDGE_ROOTS` for MCP use.
-- Run `scan` or `bundle --fail-on-secrets` before sharing broad context.
-- Do not pass API keys directly in prompts or checked-in files.
-

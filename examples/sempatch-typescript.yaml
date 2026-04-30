@@ -1,0 +1,20 @@
+--- sempatch ---
+file: src/auth/login.ts
+language: typescript
+op: replace
+selector:
+  rule:
+    pattern: |
+      async function login($$$ARGS) {
+        $$$BODY
+      }
+replacement: |
+  async function login($$$ARGS) {
+    const audit = await beginAudit();
+    try {
+      $$$BODY
+    } finally {
+      await audit.end();
+    }
+  }
+--- end sempatch ---

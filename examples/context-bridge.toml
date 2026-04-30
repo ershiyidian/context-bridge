@@ -9,4 +9,15 @@ respect_gitignore = true
 include = ["src/**/*.ts", "src/**/*.tsx", "src/**/*.vue", "package.json", "vite.config.ts"]
 extensions = ["ts", "tsx", "vue", "json"]
 max_total_bytes = 1200000
+visual = true
 
+[verify]
+typescript = ["pnpm", "exec", "tsc", "--noEmit"]
+python = ["python", "-m", "ruff", "check", "--quiet"]
+rust = ["cargo", "check", "--quiet"]
+
+[visual]
+explorer = "storybook"
+command = ["npm", "run", "storybook", "--", "--ci", "--port", "6006"]
+url = "http://127.0.0.1:6006"
+timeout_seconds = 45

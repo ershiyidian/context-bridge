@@ -78,6 +78,7 @@ class BundleOptions:
     token_model: str = "gpt-5.5"
     scan_secrets: bool = True
     fail_on_secrets: bool = False
+    visual: bool = False
 
 
 @dataclass(frozen=True)
@@ -193,6 +194,15 @@ def create_bundle(options: BundleOptions, policy: RootPolicy | None = None) -> B
         total_bytes += size
 
     text = render_bundle(options, files, skipped, total_bytes, secret_findings)
+    if options.visual and not options.manifest_only and options.output_format.lower() == "markdown":
+        text = append_visual_snapshots(options.root, text, files)
+        token_count = count_tokens(text, options.token_model)
+        text = re.sub(
+            r"(- Estimated tokens: `)\d+(`)",
+            rf"\g<1>{token_count}\2",
+            text,
+            count=1,
+        )
     token_count = count_tokens(text, options.token_model)
     return BundleResult(
         root=root,
@@ -446,3 +456,15 @@ def code_fence(content: str) -> str:
     for match in re.finditer(r"`+", content):
         longest = max(longest, len(match.group(0)))
     return "`" * max(3, longest + 1)
+
+
+def append_visual_snapshots(root: Path, text: str, files: list[FileEntry]) -> str:
+    from .visual import is_component_path, render_component_snapshot
+
+    snapshots = []
+    for item in files:
+        if is_component_path(item.path):
+            snapshots.append(render_component_snapshot(root, item.path).markdown)
+    if not snapshots:
+        return text
+    return text.rstrip() + "\n\n## Visual Snapshots\n\n" + "\n\n".join(snapshots).rstrip() + "\n"

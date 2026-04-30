@@ -36,6 +36,32 @@ def load_profile(root: Path, profile: str = "default") -> ProfileConfig:
     return ProfileConfig(name=profile, values=values, source=config_path)
 
 
+def load_config(root: Path) -> dict[str, Any]:
+    config_path = find_config(root)
+    if not config_path:
+        return {}
+    data = tomllib.loads(config_path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("config root must be a TOML table")
+    return data
+
+
+def load_verify_commands(root: Path) -> dict[str, list[str]]:
+    data = load_config(root)
+    verify = data.get("verify", {})
+    if not isinstance(verify, dict):
+        raise ValueError("verify must be a TOML table")
+    commands: dict[str, list[str]] = {}
+    for language, value in verify.items():
+        if isinstance(value, str):
+            commands[str(language)] = value.split()
+        elif isinstance(value, list) and all(isinstance(item, str) for item in value):
+            commands[str(language)] = list(value)
+        else:
+            raise ValueError(f"verify.{language} must be a string or list of strings")
+    return commands
+
+
 def find_config(root: Path) -> Path | None:
     current = root.resolve()
     for candidate_root in (current, *current.parents):
@@ -86,4 +112,3 @@ def str_value(value: Any, default: str) -> str:
     if value is None:
         return default
     return str(value)
-
